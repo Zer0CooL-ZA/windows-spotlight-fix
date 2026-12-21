@@ -27,8 +27,6 @@ Evidence from about 6 weeks of monitoring one PC (Windows 11, build 26300):
 | 1 batch with 2 images | showed the stock images |
 | Same short batch, padded to 4 entries | **worked straight away** |
 
-Things that turned out **not** to be the cause: monitor wake-up order or multi-monitor setups, sleep/resume, corrupted system files, the image cache, Explorer, and the desktop icon's own registry key. That key does flip to a stock image ID (100–103), but that's a symptom; correcting it alone doesn't help.
-
 Occasionally a short batch also makes Spotlight **switch itself off**, so Settings shows **Picture** instead of Windows spotlight. That has to be turned back on by hand (see below).
 
 ## What the fix does
