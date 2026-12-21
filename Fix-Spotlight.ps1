@@ -12,18 +12,29 @@
 
   This script reads the downloaded image list from
   HKCU\Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Creatives.
-  If it has fewer than 4 different images, it backs the list up, fills the
-  gaps with earlier Spotlight images that are still on disk (repeating
-  images only if none are left), and restarts Explorer. With 4 or more
-  different images it changes nothing.
+  If it has fewer than 4 different images, or Spotlight has stopped
+  downloading, it:
+    1. asks Spotlight to download a new batch straight away (at most once
+       every few hours);
+    2. if that batch still has fewer than 4 images, backs the list up,
+       fills the gaps with earlier Spotlight images that are still on disk
+       (repeating images only if none are left), and restarts Explorer.
+  With 4 or more different images it changes nothing.
 
   Every new set of images Spotlight downloads is saved to the data folder,
   so later short batches have something to borrow from.
 
-  Nothing is sent anywhere. Everything stays on this PC.
+  The download is requested from Windows' own Spotlight service, which
+  fetches from Microsoft as it normally does. Nothing else is sent anywhere.
+
+  The download trigger is adapted from spotlight-unstick by CNDN Dev (Eren),
+  https://github.com/yamisagi/spotlight-unstick (MIT License).
 
 .PARAMETER Check
-  Only report the current state; change nothing.
+  Only report the current state; change nothing and download nothing.
+
+.PARAMETER NoDownload
+  Don't ask Spotlight for a new batch; only top up the current list.
 
 .PARAMETER NoRestart
   Don't restart Explorer after changing the list.
@@ -36,7 +47,8 @@
   Default: %LOCALAPPDATA%\SpotlightFix
 
 .PARAMETER KeyPath
-  Registry key to work on. Only for testing; defaults to the real Spotlight key.
+  Registry key to work on. Only for testing; defaults to the real Spotlight
+  key. Downloads are only requested when the real key is used.
 
 .EXAMPLE
   .\Fix-Spotlight.ps1 -Check
@@ -45,6 +57,7 @@
 [CmdletBinding()]
 param(
     [switch]$Check,
+    [switch]$NoDownload,
     [switch]$NoRestart,
     [string]$LogPath,
     [string]$DataPath = (Join-Path $env:LOCALAPPDATA 'SpotlightFix'),
@@ -53,6 +66,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Target = 4
+$DownloadEveryHours = 4      # don't ask Spotlight for a new batch more often than this
+$StalledAfterHours = 6       # retry date passed this long ago with no attempt = downloads have stalled
 
 if ($LogPath) {
     $logDir = Split-Path $LogPath -Parent
@@ -104,9 +119,92 @@ function Get-EntryInfo([string]$objText) {
     }
 }
 
+function Read-ImageList {
+    # Reads the list: raw text, all entries, and the distinct images in order
+    $raw = (Get-ItemProperty -Path $KeyPath -Name Creatives -ErrorAction SilentlyContinue).Creatives
+    if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+    $entries = @(Split-TopLevelObjects $raw | ForEach-Object { Get-EntryInfo $_ })
+    $seen = @{}
+    $unique = @($entries | Where-Object { if ($seen.ContainsKey($_.Id)) { $false } else { $seen[$_.Id] = $true; $true } })
+    [pscustomobject]@{ Raw = $raw; Entries = $entries; Unique = $unique }
+}
+
+function Save-Batch($list) {
+    # Remember every new set of downloaded images, so later short batches can borrow from it.
+    # Lists this script wrote itself are not saved again.
+    $key = (($list.Unique | ForEach-Object { $_.Id }) | Sort-Object) -join ','
+    $isOurOwnList = ($script:lastWritten -ne '') -and ((($list.Entries | ForEach-Object { $_.Id }) -join ',') -eq $script:lastWritten)
+    $known = @{}
+    Get-ChildItem $backupDir -Filter 'batch-*.json' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $known[((@(Split-TopLevelObjects ([IO.File]::ReadAllText($_.FullName)) | ForEach-Object { (Get-EntryInfo $_).Id }) | Sort-Object) -join ',')] = $true } catch {}
+    }
+    if (-not $isOurOwnList -and -not $known.ContainsKey($key)) {
+        $file = Join-Path $backupDir ("batch-{0}.json" -f (Get-Date -Format 'yyyy-MM-dd_HHmmss'))
+        [IO.File]::WriteAllText($file, '[' + (($list.Unique | ForEach-Object { $_.Text }) -join ',') + ']', $utf8)
+        Write-Host "Saved this set of images for later: $(Split-Path $file -Leaf)"
+    }
+}
+
+function Show-List($list) {
+    Write-Host "Spotlight image list: $($list.Entries.Count) entries, $($list.Unique.Count) different image(s)"
+    $n = 0
+    foreach ($e in $list.Entries) { Write-Host ("  [{0}] {1}" -f $n, $e.Title); $n++ }
+}
+
+function Get-SpotlightState {
+    $s = (Get-ItemProperty -Path $spotlightKey -Name State -ErrorAction SilentlyContinue).State
+    if ($s) { try { return ($s | ConvertFrom-Json) } catch {} }
+    return $null
+}
+
+function Invoke-SpotlightDownload {
+    # Asks Windows' own Spotlight service to fetch a new batch now.
+    # Adapted from spotlight-unstick by CNDN Dev (Eren), MIT License:
+    # https://github.com/yamisagi/spotlight-unstick
+    # Spotlight skips the fetch if WallpaperRefresh is under an hour old,
+    # so that timestamp is moved back first.
+    $before = Get-SpotlightState
+    $back = (Get-Date).ToUniversalTime().AddDays(-2).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    Set-ItemProperty -Path $spotlightKey -Name WallpaperRefresh -Value $back -Type String
+
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+            $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+    $await = {
+        param($op, $type)
+        $t = $asTaskGeneric.MakeGenericMethod($type).Invoke($null, @($op))
+        if (-not $t.Wait(60000)) { throw 'Timed out waiting for the Spotlight service.' }
+        $t.Result
+    }
+    [Windows.ApplicationModel.AppService.AppServiceConnection, Windows.ApplicationModel.AppService, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Foundation.Collections.ValueSet, Windows.Foundation.Collections, ContentType = WindowsRuntime] | Out-Null
+    $conn = [Windows.ApplicationModel.AppService.AppServiceConnection]::new()
+    try {
+        $conn.AppServiceName = 'com.microsoft.desktopspotlight'
+        $conn.PackageFamilyName = 'MicrosoftWindows.Client.CBS_cw5n1h2txyewy'
+        $open = & $await ($conn.OpenAsync()) ([Windows.ApplicationModel.AppService.AppServiceConnectionStatus])
+        if ("$open" -ne 'Success') { throw "Could not reach the Spotlight service ($open)." }
+        [void](& $await ($conn.SendMessageAsync([Windows.Foundation.Collections.ValueSet]::new())) ([Windows.ApplicationModel.AppService.AppServiceResponse]))
+    } finally { $conn.Dispose() }
+
+    # Wait up to a minute for the fetch to be recorded
+    for ($i = 0; $i -lt 12; $i++) {
+        Start-Sleep -Seconds 5
+        $after = Get-SpotlightState
+        if ($after -and $after.RetrieveIrisContentLastAttemptDate -ne $before.RetrieveIrisContentLastAttemptDate) {
+            Start-Sleep -Seconds 5   # give it a moment to write the new list
+            return [bool]($after.RetrieveIrisContentSuccess -and $after.RetrieveIrisContentStatusCode -eq 200)
+        }
+    }
+    return $false
+}
+
+$spotlightKey = Split-Path $KeyPath -Parent
+$isRealKey = $KeyPath -eq 'HKCU:\Software\Microsoft\Windows\CurrentVersion\DesktopSpotlight\Creatives'
+
 # Spotlight switched off entirely is a different failure: report it, don't touch the list
-$settingsKey = Join-Path (Split-Path $KeyPath -Parent) 'Settings'
-$enabled = (Get-ItemProperty -Path $settingsKey -Name EnabledState -ErrorAction SilentlyContinue).EnabledState
+$enabled = (Get-ItemProperty -Path (Join-Path $spotlightKey 'Settings') -Name EnabledState -ErrorAction SilentlyContinue).EnabledState
 if ($null -ne $enabled -and $enabled -eq 0) {
     Write-Host "Windows Spotlight is switched OFF. Turn it back on in Settings > Personalization > Background (choose 'Windows spotlight'), then run this again." -ForegroundColor Yellow
     exit 0
@@ -118,43 +216,68 @@ if (-not (Test-Path $KeyPath)) {
     exit 0
 }
 
-$raw = (Get-ItemProperty -Path $KeyPath -Name Creatives -ErrorAction SilentlyContinue).Creatives
-if ([string]::IsNullOrWhiteSpace($raw)) {
-    Write-Host "The downloaded image list is empty. Wait for Spotlight to download images, then run this again." -ForegroundColor Yellow
-    exit 0
-}
-
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 $backupDir = Join-Path $DataPath 'backups'
 if (-not (Test-Path $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }
 $stamp = Get-Date -Format 'yyyy-MM-dd_HHmmss'
-
-$entries = @(Split-TopLevelObjects $raw | ForEach-Object { Get-EntryInfo $_ })
-$count = $entries.Count
-
-# Distinct images, in order (a padded list can repeat the same image)
-$seenIds = @{}
-$unique = @($entries | Where-Object { if ($seenIds.ContainsKey($_.Id)) { $false } else { $seenIds[$_.Id] = $true; $true } })
-
-Write-Host "Spotlight image list: $count entries, $($unique.Count) different image(s)"
-$n = 0
-foreach ($e in $entries) { Write-Host ("  [{0}] {1}" -f $n, $e.Title); $n++ }
-
-# Remember every new set of downloaded images, so later short batches can borrow from it.
-# Lists this script wrote itself are not saved again.
-$batchKey = (($unique | ForEach-Object { $_.Id }) | Sort-Object) -join ','
 $lastWrittenFile = Join-Path $backupDir 'last-written.txt'
-$lastWritten = if (Test-Path $lastWrittenFile) { (Get-Content $lastWrittenFile -Raw).Trim() } else { '' }
-$isOurOwnList = ($lastWritten -ne '') -and ((($entries | ForEach-Object { $_.Id }) -join ',') -eq $lastWritten)
-$knownKeys = @{}
-Get-ChildItem $backupDir -Filter 'batch-*.json' -ErrorAction SilentlyContinue | ForEach-Object {
-    try { $knownKeys[((@(Split-TopLevelObjects ([IO.File]::ReadAllText($_.FullName)) | ForEach-Object { (Get-EntryInfo $_).Id }) | Sort-Object) -join ',')] = $true } catch {}
+$script:lastWritten = if (Test-Path $lastWrittenFile) { (Get-Content $lastWrittenFile -Raw).Trim() } else { '' }
+$lastDownloadFile = Join-Path $DataPath 'last-download.txt'
+
+$list = Read-ImageList
+if (-not $list) {
+    Write-Host "The downloaded image list is empty. Wait for Spotlight to download images, then run this again." -ForegroundColor Yellow
+    exit 0
 }
-if (-not $Check -and -not $isOurOwnList -and -not $knownKeys.ContainsKey($batchKey)) {
-    $batchFile = Join-Path $backupDir "batch-$stamp.json"
-    [IO.File]::WriteAllText($batchFile, '[' + (($unique | ForEach-Object { $_.Text }) -join ',') + ']', $utf8)
-    Write-Host "Saved this set of images for later: $(Split-Path $batchFile -Leaf)"
+Show-List $list
+if (-not $Check) { Save-Batch $list }
+
+# Has Spotlight stopped downloading? (its retry date passed long ago without a new attempt)
+$state = if ($isRealKey) { Get-SpotlightState } else { $null }
+$stalled = $false
+if ($state -and $state.RetrieveIrisContentRetryDate) {
+    try {
+        $retry = [DateTime]::Parse($state.RetrieveIrisContentRetryDate).ToUniversalTime()
+        $attempt = [DateTime]::Parse($state.RetrieveIrisContentLastAttemptDate).ToUniversalTime()
+        $stalled = ($attempt -lt $retry) -and (((Get-Date).ToUniversalTime() - $retry).TotalHours -ge $StalledAfterHours)
+    } catch {}
 }
+if ($stalled) { Write-Host "Spotlight's next download was due $($state.RetrieveIrisContentRetryDate) but never happened." -ForegroundColor Yellow }
+
+$short = $list.Unique.Count -lt $Target
+if (-not $short -and -not $stalled) {
+    Write-Host "OK: $($list.Unique.Count) different images, so 'Learn about this picture' should work. No change needed." -ForegroundColor Green
+    exit 0
+}
+
+# Ask Spotlight for a new batch first (not in check mode, not too often)
+if ($isRealKey -and -not $Check -and -not $NoDownload) {
+    $lastDownload = if (Test-Path $lastDownloadFile) { try { [DateTime]::Parse((Get-Content $lastDownloadFile -Raw).Trim()) } catch { [DateTime]::MinValue } } else { [DateTime]::MinValue }
+    if (((Get-Date) - $lastDownload).TotalHours -ge $DownloadEveryHours) {
+        Set-Content -Path $lastDownloadFile -Value (Get-Date -Format 'o') -Encoding ASCII
+        Write-Host "Asking Spotlight to download a new batch of images..."
+        $ok = $false
+        try { $ok = Invoke-SpotlightDownload } catch { Write-Host "Download request failed: $($_.Exception.Message)" -ForegroundColor Yellow }
+        if ($ok) {
+            $new = Read-ImageList
+            if ($new) {
+                $list = $new
+                Write-Host "Download finished."
+                Show-List $list
+                Save-Batch $list
+            }
+        } else {
+            Write-Host "Spotlight didn't download anything new (it may be holding off for a while)." -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "Already asked Spotlight for a new batch at $($lastDownload.ToString('yyyy-MM-dd HH:mm')); not asking again yet."
+    }
+}
+
+$entries = $list.Entries
+$unique = $list.Unique
+$raw = $list.Raw
+$count = $entries.Count
 
 if ($unique.Count -ge $Target) {
     Write-Host "OK: $($unique.Count) different images, so 'Learn about this picture' should work. No change needed." -ForegroundColor Green
@@ -198,7 +321,7 @@ if ($count -lt $Target) {
 }
 
 if ($Check) {
-    Write-Host "Check mode: nothing changed. Running without -Check would set the list to:"
+    Write-Host "Check mode: nothing changed. Running without -Check would first ask Spotlight for a new batch, and if that is short too, set the list to:"
     foreach ($e in $newList) { Write-Host "  - $($e.Title)" }
     exit 0
 }

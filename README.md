@@ -33,13 +33,16 @@ Occasionally a short batch also makes Spotlight **switch itself off**, so Settin
 
 `Fix-Spotlight.ps1` reads the downloaded list. If it has fewer than 4 **different** images, it:
 
-1. backs up the current list;
-2. fills the gaps with **earlier Spotlight images that are still on your PC** (from previous downloads it has seen), and only repeats images if there are none;
-3. restarts Explorer so Spotlight reloads the list. The taskbar blinks for a few seconds, and open File Explorer windows close.
+1. **saves the current batch** to its backups folder;
+2. **asks Spotlight to download a new batch** straight away (at most once every 4 hours). If that batch has 4 images, it's done;
+3. otherwise it **fills the new batch up to 4** with the images it just saved, then with older ones still on your PC. It only repeats images if there are none;
+4. restarts Explorer so Spotlight reloads the list. The taskbar blinks for a few seconds, and open File Explorer windows close.
 
 With 4 or more different images it changes nothing. The next full download from Spotlight replaces the list as usual, so the change is temporary by design.
 
-It doesn't download anything, contact any server, or change any other setting. Backups and saved lists are kept in `%LOCALAPPDATA%\SpotlightFix`.
+It also notices when Spotlight has **stopped downloading**: its scheduled retry passed hours ago without an attempt. In that case it asks for a new batch the same way.
+
+The download goes through Windows' own Spotlight service, which fetches from Microsoft as it normally does. Spotlight sometimes ignores the request if it downloaded very recently; the script then just fills the list. Nothing else is sent anywhere, and no other setting changes. Backups and saved lists are kept in `%LOCALAPPDATA%\SpotlightFix`. Use `-NoDownload` to skip the download step.
 
 ## Use it
 
@@ -88,6 +91,10 @@ To remove it, double-click **`Uninstall-AutoFix.cmd`**. To also delete the log a
 **Please upvote the Feedback Hub report: https://aka.ms/AA14omur** (the link opens in Feedback Hub on Windows). Upvotes are what get a report in front of the Spotlight team.
 
 If you'd rather file your own report, [`FEEDBACK-HUB.md`](FEEDBACK-HUB.md) has ready-to-paste text.
+
+## Credits
+
+The download trigger is adapted from [spotlight-unstick](https://github.com/yamisagi/spotlight-unstick) by CNDN Dev (Eren), MIT License. That project also explains why Spotlight's downloads stall.
 
 ## License
 
