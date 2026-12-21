@@ -86,6 +86,11 @@ To remove it, double-click **`Uninstall-AutoFix.cmd`**. To also delete the log a
 - **Don't share your `%LOCALAPPDATA%\SpotlightFix` folder or your registry exports publicly.** Spotlight's image entries include tracking URLs with device identifiers and your IP address.
 - Spotlight's internals are undocumented and could change in any Windows update. The script only acts when the list looks as expected, and backs it up before every change.
 
+## Questions and feedback
+
+- **Did it work for you, or have a question?** Post in [Discussions](https://github.com/Zer0CooL-ZA/windows-spotlight-fix/discussions). Your Windows build number (`winver`) helps.
+- **Found a bug in the script?** [Open an issue](https://github.com/Zer0CooL-ZA/windows-spotlight-fix/issues) with the output of `Fix-Spotlight.ps1 -Check`. Remove any URLs from it first.
+
 ## Reporting it to Microsoft
 
 **Please upvote the Feedback Hub report: https://aka.ms/AA14omur** (the link opens in Feedback Hub on Windows). Upvotes are what get a report in front of the Spotlight team.
