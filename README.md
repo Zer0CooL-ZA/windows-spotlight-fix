@@ -85,7 +85,9 @@ To remove it, double-click **`Uninstall-AutoFix.cmd`**. To also delete the log a
 
 ## Reporting it to Microsoft
 
-[`FEEDBACK-HUB.md`](FEEDBACK-HUB.md) has a ready-to-paste Feedback Hub report. More reports with this explanation make a proper fix more likely.
+**Please upvote the Feedback Hub report: https://aka.ms/AA14omur** (the link opens in Feedback Hub on Windows). Upvotes are what get a report in front of the Spotlight team.
+
+If you'd rather file your own report, [`FEEDBACK-HUB.md`](FEEDBACK-HUB.md) has ready-to-paste text.
 
 ## License
 
