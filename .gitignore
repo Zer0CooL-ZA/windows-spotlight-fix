@@ -1,0 +1,5 @@
+# Local data the scripts may create; can contain device IDs and IP addresses
+backups/
+*.log
+auto-fix-log.txt
+*.reg
